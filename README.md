@@ -30,4 +30,4 @@ open YouTubeDownloader.app
 ```bash
 ./build.sh
 ```
-Thank You for reading
+Thank You for reading.
