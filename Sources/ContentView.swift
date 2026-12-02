@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var player: AVPlayer?
     @State private var playingTitle: String = ""
     @State private var playingURL: URL?
+    @State private var isPortraitVideo: Bool = false
 
     var body: some View {
         ScrollView {
@@ -502,8 +503,10 @@ struct ContentView: View {
                 }
 
                 VideoPlayer(player: player)
-                    .frame(height: 320)
+                    .frame(maxWidth: isPortraitVideo ? 270 : .infinity)
+                    .frame(height: isPortraitVideo ? 480 : 320)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(maxWidth: .infinity)
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "film.stack")
@@ -529,12 +532,29 @@ struct ContentView: View {
 
     private func loadMedia(url: URL, title: String, autoPlay: Bool) {
         player?.pause()
+        isPortraitVideo = false
         let newPlayer = AVPlayer(url: url)
         player = newPlayer
         playingTitle = title
         playingURL = url
         if autoPlay {
             newPlayer.play()
+        }
+
+        Task {
+            let asset = AVURLAsset(url: url)
+            if let track = try? await asset.loadTracks(withMediaType: .video).first {
+                let naturalSize = (try? await track.load(.naturalSize)) ?? .zero
+                let transform = (try? await track.load(.preferredTransform)) ?? .identity
+                let transformed = naturalSize.applying(transform)
+                let width = abs(transformed.width)
+                let height = abs(transformed.height)
+                await MainActor.run {
+                    if playingURL == url, width > 0, height > 0 {
+                        isPortraitVideo = height > width
+                    }
+                }
+            }
         }
     }
 
@@ -543,6 +563,7 @@ struct ContentView: View {
         player = nil
         playingTitle = ""
         playingURL = nil
+        isPortraitVideo = false
     }
 
     private func chooseMediaFile() {
