@@ -72,6 +72,8 @@ swiftc \
     "$ROOT_DIR/Sources/YouTubeDownloaderApp.swift" \
     -framework SwiftUI \
     -framework AppKit \
+    -framework AVKit \
+    -framework AVFoundation \
     -o "$MACOS_DIR/$APP_NAME"
 
 echo "Signing app bundle (ad-hoc)..."

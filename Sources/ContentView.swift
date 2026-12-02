@@ -1,5 +1,7 @@
 import SwiftUI
 import AppKit
+import AVKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var manager = DownloadManager()
@@ -12,6 +14,9 @@ struct ContentView: View {
     @State private var embedSubtitles: Bool = false
     @State private var allowPlaylist: Bool = false
     @State private var showLogs: Bool = false
+    @State private var player: AVPlayer?
+    @State private var playingTitle: String = ""
+    @State private var playingURL: URL?
 
     var body: some View {
         ScrollView {
@@ -39,10 +44,20 @@ struct ContentView: View {
                 if !manager.recentDownloads.isEmpty {
                     recentDownloadsSection
                 }
+
+                videoPlayerSection
             }
             .padding(20)
         }
         .frame(minWidth: 640, minHeight: 560)
+        .onChange(of: manager.recentDownloads) { newDownloads in
+            if let latest = newDownloads.first {
+                let url = URL(fileURLWithPath: latest.filePath)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    loadMedia(url: url, title: latest.title, autoPlay: false)
+                }
+            }
+        }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -421,6 +436,16 @@ struct ContentView: View {
 
                     Spacer()
 
+                    Button {
+                        let url = URL(fileURLWithPath: item.filePath)
+                        loadMedia(url: url, title: item.title, autoPlay: true)
+                    } label: {
+                        Label("Watch", systemImage: "play.fill")
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+
                     Button("Reveal in Finder") {
                         let url = URL(fileURLWithPath: item.filePath)
                         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -435,6 +460,102 @@ struct ContentView: View {
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - Video Player
+    private var videoPlayerSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Watch Videos", systemImage: "play.tv")
+                    .font(.headline)
+
+                Spacer()
+
+                Button {
+                    chooseMediaFile()
+                } label: {
+                    Label("Open File...", systemImage: "folder.badge.plus")
+                }
+                .font(.caption)
+
+                if player != nil {
+                    if let playingURL {
+                        Button("Reveal") {
+                            NSWorkspace.shared.activateFileViewerSelecting([playingURL])
+                        }
+                        .font(.caption)
+                    }
+
+                    Button("Close") {
+                        closePlayer()
+                    }
+                    .font(.caption)
+                }
+            }
+
+            if let player {
+                if !playingTitle.isEmpty {
+                    Text(playingTitle)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                VideoPlayer(player: player)
+                    .frame(height: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text("No video loaded")
+                        .font(.subheadline.weight(.medium))
+                    Text("Download a video above, click Watch on a recent download, or open a local file.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 140)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func loadMedia(url: URL, title: String, autoPlay: Bool) {
+        player?.pause()
+        let newPlayer = AVPlayer(url: url)
+        player = newPlayer
+        playingTitle = title
+        playingURL = url
+        if autoPlay {
+            newPlayer.play()
+        }
+    }
+
+    private func closePlayer() {
+        player?.pause()
+        player = nil
+        playingTitle = ""
+        playingURL = nil
+    }
+
+    private func chooseMediaFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = outputDirectory
+        panel.allowedContentTypes = [.movie, .video, .audio, .mpeg4Movie, .mp3]
+        if panel.runModal() == .OK, let url = panel.url {
+            let title = url.deletingPathExtension().lastPathComponent
+            loadMedia(url: url, title: title, autoPlay: true)
+        }
     }
 
     private func chooseOutputDirectory() {

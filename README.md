@@ -9,7 +9,8 @@ A native macOS SwiftUI app for downloading YouTube videos and audio using `yt-dl
 - Quality selection: Best Available, 2160p (4K), 1440p, 1080p, 720p, 480p
 - Optional English subtitle embedding and playlist support
 - Real-time download progress, speed, and ETA
-- Recent downloads list with one-click **Reveal in Finder**
+- Recent downloads list with one-click **Watch** and **Reveal in Finder**
+- Built-in **Watch Videos** player (`AVKit`) for playing downloaded or local video/audio files directly inside the app
 - Expandable console output for debugging
 - Pre-built `YouTubeDownloader.app` included in the repository
 
