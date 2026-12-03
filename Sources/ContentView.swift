@@ -20,37 +20,58 @@ struct ContentView: View {
     @State private var isPortraitVideo: Bool = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                headerSection
-
-                if !manager.dependenciesReady {
-                    missingDependencyBanner
-                }
-
-                urlSection
-
-                if let info = manager.videoInfo {
-                    videoPreviewCard(info)
-                }
-
-                optionsSection
-
-                progressAndActionSection
-
-                if showLogs {
-                    logSection
-                }
-
-                if !manager.recentDownloads.isEmpty {
-                    recentDownloadsSection
-                }
-
-                videoPlayerSection
+        Form {
+            if !manager.dependenciesReady {
+                missingDependencySection
             }
-            .padding(20)
+
+            urlSection
+            optionsSection
+            downloadStatusSection
+            videoPlayerSection
+
+            if !manager.recentDownloads.isEmpty {
+                recentDownloadsSection
+            }
+
+            if showLogs {
+                logSection
+            }
         }
-        .frame(minWidth: 640, minHeight: 560)
+        .formStyle(.grouped)
+        .frame(minWidth: 660, minHeight: 620)
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(manager.dependenciesReady ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(manager.dependenciesReady ? "yt-dlp Ready" : "yt-dlp Missing")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.quaternary.opacity(0.5), in: Capsule())
+                .help(manager.dependenciesReady ? "yt-dlp is installed and ready" : "Install yt-dlp via Homebrew")
+
+                Button {
+                    chooseMediaFile()
+                } label: {
+                    Label("Open Video", systemImage: "film")
+                }
+                .help("Open a local video or audio file in the player")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showLogs.toggle()
+                    }
+                } label: {
+                    Label(showLogs ? "Hide Console" : "Show Console", systemImage: "terminal")
+                }
+                .help("Toggle yt-dlp console output")
+            }
+        }
         .onChange(of: manager.recentDownloads) { newDownloads in
             if let latest = newDownloads.first {
                 let url = URL(fileURLWithPath: latest.filePath)
@@ -59,99 +80,48 @@ struct ContentView: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    // MARK: - Header
-    private var headerSection: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color.red, Color(red: 0.8, green: 0.1, blue: 0.15)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ))
-                    .frame(width: 44, height: 44)
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
+    // MARK: - Missing Dependency
+    private var missingDependencySection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("yt-dlp was not found on this Mac")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Install it with Homebrew: brew install yt-dlp ffmpeg")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Copy Command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("brew install yt-dlp ffmpeg", forType: .string)
+                }
+                Button("Recheck") {
+                    manager.refreshDependencies()
+                }
             }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("YouTube Downloader")
-                    .font(.title2.bold())
-                Text("Download videos and audio using yt-dlp & ffmpeg")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(manager.dependenciesReady ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(manager.dependenciesReady ? "yt-dlp Ready" : "yt-dlp Missing")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(Capsule())
+            .padding(.vertical, 4)
         }
     }
 
-    // MARK: - Missing Dependency Banner
-    private var missingDependencyBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("yt-dlp was not found on this Mac")
-                    .font(.subheadline.weight(.semibold))
-                Text("Install it with Homebrew: brew install yt-dlp ffmpeg")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Copy Command") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("brew install yt-dlp ffmpeg", forType: .string)
-            }
-            Button("Recheck") {
-                manager.refreshDependencies()
-            }
-        }
-        .padding(12)
-        .background(Color.orange.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    // MARK: - URL Input
+    // MARK: - URL & Preview
     private var urlSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Video URL")
-                .font(.headline)
-
+        Section("Video Link") {
             HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .foregroundStyle(.secondary)
+
                 TextField("https://www.youtube.com/watch?v=...", text: $urlString)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .disabled(manager.state.isActive)
                     .onSubmit {
                         Task { await manager.fetchVideoInfo(urlString: urlString) }
                     }
-
-                Button {
-                    if let pasted = NSPasteboard.general.string(forType: .string) {
-                        urlString = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                } label: {
-                    Label("Paste", systemImage: "doc.on.clipboard")
-                }
-                .disabled(manager.state.isActive)
 
                 if !urlString.isEmpty {
                     Button {
@@ -159,67 +129,77 @@ struct ContentView: View {
                         manager.videoInfo = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
                     .disabled(manager.state.isActive)
                 }
+
+                Divider()
+                    .frame(height: 16)
+
+                Button("Paste") {
+                    if let pasted = NSPasteboard.general.string(forType: .string) {
+                        urlString = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                .disabled(manager.state.isActive)
 
                 Button("Fetch Info") {
                     Task { await manager.fetchVideoInfo(urlString: urlString) }
                 }
                 .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.state.isActive)
             }
-        }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
+            .padding(.vertical, 2)
 
-    // MARK: - Video Preview Card
-    private func videoPreviewCard(_ info: VideoInfo) -> some View {
-        HStack(spacing: 14) {
-            AsyncImage(url: info.thumbnailURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                case .failure:
-                    thumbnailPlaceholder
-                case .empty:
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                @unknown default:
-                    thumbnailPlaceholder
+            if let info = manager.videoInfo {
+                HStack(spacing: 14) {
+                    AsyncImage(url: info.thumbnailURL) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        case .failure:
+                            thumbnailPlaceholder
+                        case .empty:
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        @unknown default:
+                            thumbnailPlaceholder
+                        }
+                    }
+                    .frame(width: 128, height: 72)
+                    .background(Color.black.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    )
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(info.title)
+                            .font(.headline)
+                            .lineLimit(2)
+                        HStack(spacing: 12) {
+                            Label(info.uploader, systemImage: "person.crop.circle")
+                            Label(info.durationString, systemImage: "clock")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
                 }
+                .padding(.vertical, 4)
             }
-            .frame(width: 144, height: 81)
-            .background(Color.black.opacity(0.1))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(info.title)
-                    .font(.headline)
-                    .lineLimit(2)
-                HStack(spacing: 12) {
-                    Label(info.uploader, systemImage: "person.circle")
-                    Label(info.durationString, systemImage: "clock")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer()
         }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var thumbnailPlaceholder: some View {
         ZStack {
-            Color.secondary.opacity(0.15)
+            Color.secondary.opacity(0.12)
             Image(systemName: "play.rectangle.fill")
                 .font(.title2)
                 .foregroundStyle(.secondary)
@@ -228,146 +208,120 @@ struct ContentView: View {
 
     // MARK: - Options
     private var optionsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Download Options")
-                .font(.headline)
-
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-                GridRow {
-                    Text("Format")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 90, alignment: .leading)
-                    Picker("", selection: $selectedFormat) {
-                        ForEach(DownloadFormat.allCases) { format in
-                            Text(format.rawValue).tag(format)
-                        }
+        Section("Options") {
+            LabeledContent("Format") {
+                Picker("Format", selection: $selectedFormat) {
+                    ForEach(DownloadFormat.allCases) { format in
+                        Text(format.rawValue).tag(format)
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: 220)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .disabled(manager.state.isActive)
+            }
+
+            LabeledContent("Quality") {
+                Picker("Quality", selection: $selectedQuality) {
+                    ForEach(VideoQuality.allCases) { quality in
+                        Text(quality.rawValue).tag(quality)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+                .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
+            }
+
+            LabeledContent("Save To") {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: outputDirectory.path))
+                        .resizable()
+                        .frame(width: 16, height: 16)
+
+                    Text(outputDirectory.lastPathComponent)
+                        .font(.body)
+                        .lineLimit(1)
+                        .help(outputDirectory.path)
+
+                    Button("Choose...") {
+                        chooseOutputDirectory()
+                    }
                     .disabled(manager.state.isActive)
-                }
 
-                GridRow {
-                    Text("Quality")
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: $selectedQuality) {
-                        ForEach(VideoQuality.allCases) { quality in
-                            Text(quality.rawValue).tag(quality)
-                        }
+                    Button {
+                        NSWorkspace.shared.open(outputDirectory)
+                    } label: {
+                        Image(systemName: "arrow.up.forward.app")
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: 220)
-                    .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
-                }
-
-                GridRow {
-                    Text("Save To")
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Text(outputDirectory.path)
-                            .font(.callout)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color(nsColor: .textBackgroundColor))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                        Button("Choose...") {
-                            chooseOutputDirectory()
-                        }
-                        .disabled(manager.state.isActive)
-
-                        Button {
-                            NSWorkspace.shared.open(outputDirectory)
-                        } label: {
-                            Image(systemName: "folder")
-                        }
-                        .help("Open output folder in Finder")
-                    }
+                    .buttonStyle(.borderless)
+                    .help("Open folder in Finder")
                 }
             }
 
-            Divider()
+            Toggle("Embed English Subtitles", isOn: $embedSubtitles)
+                .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
 
-            HStack(spacing: 20) {
-                Toggle("Embed English Subtitles", isOn: $embedSubtitles)
-                    .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
-                Toggle("Download Full Playlist", isOn: $allowPlaylist)
-                    .disabled(manager.state.isActive)
-            }
-            .font(.subheadline)
+            Toggle("Download Full Playlist", isOn: $allowPlaylist)
+                .disabled(manager.state.isActive)
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Progress & Action
-    private var progressAndActionSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(manager.state.label)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(statusColor)
+    // MARK: - Download Status & Action
+    private var downloadStatusSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(manager.state.label)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(statusColor)
 
-                    if manager.state == .downloading {
-                        HStack(spacing: 12) {
-                            Text("\(Int(manager.progress * 100))%")
-                            if !manager.speedText.isEmpty {
-                                Text("Speed: \(manager.speedText)")
+                        if manager.state == .downloading {
+                            HStack(spacing: 12) {
+                                Text("\(Int(manager.progress * 100))%")
+                                if !manager.speedText.isEmpty {
+                                    Text(manager.speedText)
+                                }
+                                if !manager.etaText.isEmpty {
+                                    Text("ETA \(manager.etaText)")
+                                }
                             }
-                            if !manager.etaText.isEmpty {
-                                Text("ETA: \(manager.etaText)")
-                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if manager.state.isActive {
+                        Button("Cancel", role: .cancel) {
+                            manager.cancelCurrentTask()
+                        }
+                    } else {
+                        Button {
+                            manager.startDownload(
+                                urlString: urlString,
+                                format: selectedFormat,
+                                quality: selectedQuality,
+                                outputDirectory: outputDirectory,
+                                embedSubtitles: embedSubtitles,
+                                allowPlaylist: allowPlaylist
+                            )
+                        } label: {
+                            Label("Download", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.dependenciesReady)
                     }
                 }
 
-                Spacer()
-
-                Button(showLogs ? "Hide Logs" : "Show Logs") {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        showLogs.toggle()
-                    }
-                }
-                .buttonStyle(.borderless)
-
-                if manager.state.isActive {
-                    Button("Cancel", role: .destructive) {
-                        manager.cancelCurrentTask()
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button {
-                        manager.startDownload(
-                            urlString: urlString,
-                            format: selectedFormat,
-                            quality: selectedQuality,
-                            outputDirectory: outputDirectory,
-                            embedSubtitles: embedSubtitles,
-                            allowPlaylist: allowPlaylist
-                        )
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.dependenciesReady)
+                if manager.state == .downloading || manager.state == .processing || manager.state == .completed {
+                    ProgressView(value: manager.state == .processing ? nil : manager.progress)
+                        .progressViewStyle(.linear)
                 }
             }
-
-            if manager.state == .downloading || manager.state == .processing || manager.state == .completed {
-                ProgressView(value: manager.state == .processing ? nil : manager.progress)
-                    .progressViewStyle(.linear)
-            }
+            .padding(.vertical, 2)
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var statusColor: Color {
@@ -379,12 +333,128 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Logs
+    // MARK: - Video Player
+    private var videoPlayerSection: some View {
+        Section {
+            if let player {
+                VStack(spacing: 10) {
+                    HStack {
+                        Label(playingTitle.isEmpty ? "Now Playing" : playingTitle, systemImage: "play.tv")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer()
+
+                        if let playingURL {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([playingURL])
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Reveal in Finder")
+                        }
+
+                        Button {
+                            closePlayer()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Close Player")
+                    }
+
+                    VideoPlayer(player: player)
+                        .frame(maxWidth: isPortraitVideo ? 270 : .infinity)
+                        .frame(height: isPortraitVideo ? 480 : 320)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                        )
+                        .frame(maxWidth: .infinity)
+                }
+                .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "play.tv")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.secondary)
+                    Text("No Video Loaded")
+                        .font(.subheadline.weight(.medium))
+                    Text("Download a video, click Watch below, or open a local file.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Open File...") {
+                        chooseMediaFile()
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+            }
+        } header: {
+            Text("Watch")
+        }
+    }
+
+    // MARK: - Recent Downloads
+    private var recentDownloadsSection: some View {
+        Section("Recent Downloads") {
+            ForEach(manager.recentDownloads) { item in
+                HStack(spacing: 10) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.filePath))
+                        .resizable()
+                        .frame(width: 24, height: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Text(item.format)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        let url = URL(fileURLWithPath: item.filePath)
+                        loadMedia(url: url, title: item.title, autoPlay: true)
+                    } label: {
+                        Label("Watch", systemImage: "play.fill")
+                    }
+                    .controlSize(.small)
+
+                    Button {
+                        let url = URL(fileURLWithPath: item.filePath)
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        Image(systemName: "magnifyingglass.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Reveal in Finder")
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    // MARK: - Console Output
     private var logSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        Section {
+            ScrollView {
+                Text(manager.logOutput.isEmpty ? "No output yet." : manager.logOutput)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(height: 130)
+        } header: {
             HStack {
-                Text("Console Output")
-                    .font(.headline)
+                Text("Console")
                 Spacer()
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
@@ -396,140 +466,10 @@ struct ContentView: View {
                 }
                 .font(.caption)
             }
-
-            ScrollView {
-                Text(manager.logOutput.isEmpty ? "No output yet." : manager.logOutput)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(8)
-            }
-            .frame(height: 140)
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Recent Downloads
-    private var recentDownloadsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Recent Downloads")
-                .font(.headline)
-
-            ForEach(manager.recentDownloads) { item in
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                        Text("\(item.format) • \(item.filePath)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        let url = URL(fileURLWithPath: item.filePath)
-                        loadMedia(url: url, title: item.title, autoPlay: true)
-                    } label: {
-                        Label("Watch", systemImage: "play.fill")
-                    }
-                    .font(.caption)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-
-                    Button("Reveal in Finder") {
-                        let url = URL(fileURLWithPath: item.filePath)
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                    .font(.caption)
-                }
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-        }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    // MARK: - Video Player
-    private var videoPlayerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Watch Videos", systemImage: "play.tv")
-                    .font(.headline)
-
-                Spacer()
-
-                Button {
-                    chooseMediaFile()
-                } label: {
-                    Label("Open File...", systemImage: "folder.badge.plus")
-                }
-                .font(.caption)
-
-                if player != nil {
-                    if let playingURL {
-                        Button("Reveal") {
-                            NSWorkspace.shared.activateFileViewerSelecting([playingURL])
-                        }
-                        .font(.caption)
-                    }
-
-                    Button("Close") {
-                        closePlayer()
-                    }
-                    .font(.caption)
-                }
-            }
-
-            if let player {
-                if !playingTitle.isEmpty {
-                    Text(playingTitle)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                VideoPlayer(player: player)
-                    .frame(maxWidth: isPortraitVideo ? 270 : .infinity)
-                    .frame(height: isPortraitVideo ? 480 : 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: .infinity)
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.secondary)
-                    Text("No video loaded")
-                        .font(.subheadline.weight(.medium))
-                    Text("Download a video above, click Watch on a recent download, or open a local file.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 140)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-        }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
+    // MARK: - Helpers
     private func loadMedia(url: URL, title: String, autoPlay: Bool) {
         player?.pause()
         isPortraitVideo = false

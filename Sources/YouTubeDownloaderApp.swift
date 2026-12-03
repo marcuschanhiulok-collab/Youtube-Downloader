@@ -15,7 +15,9 @@ struct YouTubeDownloaderApp: App {
         WindowGroup("YouTube Downloader") {
             ContentView()
         }
-        .defaultSize(width: 680, height: 640)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .defaultSize(width: 720, height: 740)
         .windowResizability(.contentMinSize)
     }
 }
