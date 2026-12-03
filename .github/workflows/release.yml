@@ -1,0 +1,26 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package YouTubeDownloader.app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent YouTubeDownloader.app YouTubeDownloader-macOS.zip
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: YouTubeDownloader-macOS.zip
+          generate_release_notes: true

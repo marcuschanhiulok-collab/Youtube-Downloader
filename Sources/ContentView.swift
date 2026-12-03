@@ -13,11 +13,16 @@ struct ContentView: View {
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     @State private var embedSubtitles: Bool = false
     @State private var allowPlaylist: Bool = false
+    @State private var embedMetadata: Bool = true
+    @State private var skipSponsors: Bool = false
     @State private var showLogs: Bool = false
+
     @State private var player: AVPlayer?
     @State private var playingTitle: String = ""
     @State private var playingURL: URL?
     @State private var isPortraitVideo: Bool = false
+    @State private var isAudioOnlyMedia: Bool = false
+    @State private var playbackRate: Float = 1.0
 
     var body: some View {
         ScrollView {
@@ -36,6 +41,10 @@ struct ContentView: View {
 
                 progressAndActionSection
 
+                if !manager.queue.isEmpty {
+                    queueSection
+                }
+
                 if showLogs {
                     logSection
                 }
@@ -48,7 +57,7 @@ struct ContentView: View {
             }
             .padding(20)
         }
-        .frame(minWidth: 660, minHeight: 580)
+        .frame(minWidth: 680, minHeight: 600)
         .background(VisualEffectBackground())
         .navigationTitle("YouTube Downloader")
         .toolbar {
@@ -72,7 +81,8 @@ struct ContentView: View {
                 } label: {
                     Label("Open Video", systemImage: "film")
                 }
-                .help("Open a local video or audio file to watch")
+                .keyboardShortcut("o", modifiers: .command)
+                .help("Open a local video or audio file (⌘O)")
             }
 
             ToolbarItem(placement: .automatic) {
@@ -130,9 +140,15 @@ struct ContentView: View {
     // MARK: - URL Input
     private var urlSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Video URL", systemImage: "link")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Label("Video URL", systemImage: "link")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Supports single links or multiple URLs (one per line)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
 
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -140,9 +156,9 @@ struct ContentView: View {
                         .foregroundStyle(.tertiary)
                         .font(.subheadline)
 
-                    TextField("Paste a YouTube or Shorts link...", text: $urlString)
+                    TextField("Paste a YouTube or Shorts link...", text: $urlString, axis: .vertical)
+                        .lineLimit(1...4)
                         .textFieldStyle(.plain)
-                        .disabled(manager.state.isActive)
                         .onSubmit {
                             Task { await manager.fetchVideoInfo(urlString: urlString) }
                         }
@@ -156,7 +172,6 @@ struct ContentView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
-                        .disabled(manager.state.isActive)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -175,15 +190,17 @@ struct ContentView: View {
                 } label: {
                     Label("Paste", systemImage: "doc.on.clipboard")
                 }
-                .disabled(manager.state.isActive)
 
                 Button("Fetch Info") {
                     Task { await manager.fetchVideoInfo(urlString: urlString) }
                 }
-                .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.state.isActive)
+                .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.state == .fetchingInfo)
             }
         }
         .appleCard()
+        .onDrop(of: [.url, .plainText], isTargeted: nil) { providers in
+            handleURLDrop(providers)
+        }
     }
 
     // MARK: - Video Preview Card
@@ -261,7 +278,6 @@ struct ContentView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .disabled(manager.state.isActive)
                 }
 
                 GridRow {
@@ -276,7 +292,7 @@ struct ContentView: View {
                     }
                     .labelsHidden()
                     .frame(maxWidth: 200)
-                    .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
+                    .disabled(selectedFormat.isAudioOnly)
                 }
 
                 GridRow {
@@ -306,7 +322,6 @@ struct ContentView: View {
                         Button("Choose...") {
                             chooseOutputDirectory()
                         }
-                        .disabled(manager.state.isActive)
 
                         Button {
                             NSWorkspace.shared.open(outputDirectory)
@@ -321,11 +336,12 @@ struct ContentView: View {
             Divider()
                 .opacity(0.6)
 
-            HStack(spacing: 22) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
                 Toggle("Embed English Subtitles", isOn: $embedSubtitles)
-                    .disabled(selectedFormat.isAudioOnly || manager.state.isActive)
+                    .disabled(selectedFormat.isAudioOnly)
                 Toggle("Download Full Playlist", isOn: $allowPlaylist)
-                    .disabled(manager.state.isActive)
+                Toggle("Embed Thumbnail & Metadata", isOn: $embedMetadata)
+                Toggle("Skip Sponsors (SponsorBlock)", isOn: $skipSponsors)
             }
             .font(.subheadline)
         }
@@ -363,27 +379,32 @@ struct ContentView: View {
 
                 Spacer()
 
-                if manager.state.isActive {
-                    Button("Cancel", role: .destructive) {
+                if manager.isQueueActive || manager.state == .fetchingInfo {
+                    Button("Cancel Current", role: .destructive) {
                         manager.cancelCurrentTask()
                     }
                     .buttonStyle(.bordered)
-                } else {
-                    Button {
-                        manager.startDownload(
-                            urlString: urlString,
-                            format: selectedFormat,
-                            quality: selectedQuality,
-                            outputDirectory: outputDirectory,
-                            embedSubtitles: embedSubtitles,
-                            allowPlaylist: allowPlaylist
-                        )
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.dependenciesReady)
                 }
+
+                Button {
+                    manager.enqueueDownload(
+                        urlString: urlString,
+                        format: selectedFormat,
+                        quality: selectedQuality,
+                        outputDirectory: outputDirectory,
+                        embedSubtitles: embedSubtitles,
+                        allowPlaylist: allowPlaylist,
+                        embedMetadata: embedMetadata,
+                        skipSponsors: skipSponsors
+                    )
+                    urlString = ""
+                    manager.videoInfo = nil
+                } label: {
+                    Label(manager.isQueueActive ? "Add to Queue" : "Download", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.dependenciesReady)
             }
 
             if manager.state == .downloading || manager.state == .processing || manager.state == .completed {
@@ -392,6 +413,96 @@ struct ContentView: View {
             }
         }
         .appleCard()
+    }
+
+    // MARK: - Download Queue
+    private var queueSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Download Queue (\(manager.queue.count))", systemImage: "list.bullet.rectangle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Clear Finished") {
+                    manager.clearFinishedQueue()
+                }
+                .font(.caption)
+            }
+
+            ForEach(manager.queue) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        queueStatusIcon(for: item.status)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            HStack(spacing: 8) {
+                                Text(item.format.rawValue)
+                                Text("•")
+                                Text(item.status.label)
+                                if item.status == .downloading {
+                                    Text("\(Int(item.progress * 100))%")
+                                        .monospacedDigit()
+                                    if !item.speedText.isEmpty {
+                                        Text(item.speedText)
+                                            .monospacedDigit()
+                                    }
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            manager.removeQueueItem(id: item.id)
+                        } label: {
+                            Image(systemName: item.status.isActive ? "stop.circle" : "xmark.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.status.isActive ? "Cancel" : "Remove")
+                    }
+
+                    if item.status == .downloading || item.status == .processing {
+                        ProgressView(value: item.status == .processing ? nil : item.progress)
+                            .progressViewStyle(.linear)
+                    }
+                }
+                .padding(9)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.4), lineWidth: 0.5)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .appleCard()
+    }
+
+    @ViewBuilder
+    private func queueStatusIcon(for status: QueueItemStatus) -> some View {
+        switch status {
+        case .queued:
+            Image(systemName: "clock")
+                .foregroundStyle(.secondary)
+        case .downloading, .processing:
+            ProgressView()
+                .controlSize(.small)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.red)
+        case .cancelled:
+            Image(systemName: "minus.circle.fill")
+                .foregroundStyle(.orange)
+        }
     }
 
     @ViewBuilder
@@ -461,17 +572,25 @@ struct ContentView: View {
         .appleCard()
     }
 
-    // MARK: - Recent Downloads
+    // MARK: - Recent Downloads (Persistent)
     private var recentDownloadsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Recent Downloads", systemImage: "clock.arrow.circlepath")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Label("Download History", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Clear History") {
+                    manager.clearHistory()
+                }
+                .font(.caption)
+            }
 
             ForEach(manager.recentDownloads) { item in
+                let fileExists = FileManager.default.fileExists(atPath: item.filePath)
                 HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                    Image(systemName: fileExists ? "checkmark.circle.fill" : "questionmark.circle")
+                        .foregroundStyle(fileExists ? .green : .secondary)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
@@ -486,20 +605,32 @@ struct ContentView: View {
 
                     Spacer()
 
-                    Button {
-                        let url = URL(fileURLWithPath: item.filePath)
-                        loadMedia(url: url, title: item.title, autoPlay: true)
-                    } label: {
-                        Label("Watch", systemImage: "play.fill")
-                    }
-                    .font(.caption)
-                    .buttonStyle(.borderedProminent)
+                    if fileExists {
+                        Button {
+                            let url = URL(fileURLWithPath: item.filePath)
+                            loadMedia(url: url, title: item.title, autoPlay: true)
+                        } label: {
+                            Label("Watch", systemImage: "play.fill")
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderedProminent)
 
-                    Button("Finder") {
-                        let url = URL(fileURLWithPath: item.filePath)
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                        Button("Finder") {
+                            let url = URL(fileURLWithPath: item.filePath)
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
+
+                    Button {
+                        manager.removeHistoryItem(id: item.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove from history")
                 }
                 .padding(9)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.7))
@@ -522,6 +653,23 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
 
                 Spacer()
+
+                if player != nil {
+                    Picker("Speed", selection: $playbackRate) {
+                        Text("0.5×").tag(Float(0.5))
+                        Text("1×").tag(Float(1.0))
+                        Text("1.25×").tag(Float(1.25))
+                        Text("1.5×").tag(Float(1.5))
+                        Text("2×").tag(Float(2.0))
+                    }
+                    .labelsHidden()
+                    .frame(width: 78)
+                    .onChange(of: playbackRate) { newRate in
+                        if let player, player.rate != 0 {
+                            player.rate = newRate
+                        }
+                    }
+                }
 
                 Button {
                     chooseMediaFile()
@@ -547,15 +695,20 @@ struct ContentView: View {
 
             if let player {
                 if !playingTitle.isEmpty {
-                    Text(playingTitle)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        Image(systemName: isAudioOnlyMedia ? "music.note" : "film")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                        Text(playingTitle)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
 
                 VideoPlayer(player: player)
                     .frame(maxWidth: isPortraitVideo ? 270 : .infinity)
-                    .frame(height: isPortraitVideo ? 480 : 320)
+                    .frame(height: isAudioOnlyMedia ? 110 : (isPortraitVideo ? 480 : 320))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -569,7 +722,7 @@ struct ContentView: View {
                         .foregroundStyle(.tertiary)
                     Text("No Video Loaded")
                         .font(.subheadline.weight(.medium))
-                    Text("Download a video above, click Watch on a recent download, or open a local file.")
+                    Text("Download a video above, click Watch in history, or drag & drop a media file here.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -585,22 +738,29 @@ struct ContentView: View {
             }
         }
         .appleCard()
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleFileDrop(providers)
+        }
     }
 
+    // MARK: - Helpers
     private func loadMedia(url: URL, title: String, autoPlay: Bool) {
         player?.pause()
         isPortraitVideo = false
+        isAudioOnlyMedia = false
         let newPlayer = AVPlayer(url: url)
         player = newPlayer
         playingTitle = title
         playingURL = url
         if autoPlay {
             newPlayer.play()
+            newPlayer.rate = playbackRate
         }
 
         Task {
             let asset = AVURLAsset(url: url)
-            if let track = try? await asset.loadTracks(withMediaType: .video).first {
+            let videoTracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            if let track = videoTracks.first {
                 let naturalSize = (try? await track.load(.naturalSize)) ?? .zero
                 let transform = (try? await track.load(.preferredTransform)) ?? .identity
                 let transformed = naturalSize.applying(transform)
@@ -609,6 +769,13 @@ struct ContentView: View {
                 await MainActor.run {
                     if playingURL == url, width > 0, height > 0 {
                         isPortraitVideo = height > width
+                        isAudioOnlyMedia = false
+                    }
+                }
+            } else {
+                await MainActor.run {
+                    if playingURL == url {
+                        isAudioOnlyMedia = true
                     }
                 }
             }
@@ -621,6 +788,7 @@ struct ContentView: View {
         playingTitle = ""
         playingURL = nil
         isPortraitVideo = false
+        isAudioOnlyMedia = false
     }
 
     private func chooseMediaFile() {
@@ -646,6 +814,43 @@ struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url {
             outputDirectory = url
         }
+    }
+
+    private func handleURLDrop(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+                    if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        Task { @MainActor in
+                            urlString = urlString.isEmpty ? url.absoluteString : "\(urlString)\n\(url.absoluteString)"
+                        }
+                    } else if let url = item as? URL {
+                        Task { @MainActor in
+                            urlString = urlString.isEmpty ? url.absoluteString : "\(urlString)\n\(url.absoluteString)"
+                        }
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        Task { @MainActor in
+                            let title = url.deletingPathExtension().lastPathComponent
+                            loadMedia(url: url, title: title, autoPlay: true)
+                        }
+                    }
+                }
+                return true
+            }
+        }
+        return false
     }
 }
 

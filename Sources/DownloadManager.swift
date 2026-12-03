@@ -9,17 +9,28 @@ final class DownloadManager: ObservableObject {
     @Published var etaText: String = ""
     @Published var logOutput: String = ""
     @Published var videoInfo: VideoInfo?
+    @Published var queue: [QueueItem] = []
     @Published var recentDownloads: [DownloadRecord] = []
 
     @Published private(set) var ytDlpPath: String?
     @Published private(set) var ffmpegPath: String?
 
     private var activeProcess: Process?
+    private var activeQueueItemID: UUID?
     private var isCancelling = false
     private var lastCapturedFilePath: String?
 
+    private let historyURL: URL
+
     init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let appDir = appSupport.appendingPathComponent("YouTubeDownloader", isDirectory: true)
+        try? FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        self.historyURL = appDir.appendingPathComponent("history.json")
+
         refreshDependencies()
+        loadHistory()
     }
 
     func refreshDependencies() {
@@ -29,6 +40,10 @@ final class DownloadManager: ObservableObject {
 
     var dependenciesReady: Bool {
         ytDlpPath != nil
+    }
+
+    var isQueueActive: Bool {
+        queue.contains { $0.status.isActive }
     }
 
     private static func findExecutable(named name: String) -> String? {
@@ -65,6 +80,33 @@ final class DownloadManager: ObservableObject {
         return env
     }
 
+    // MARK: - History Persistence
+    private func loadHistory() {
+        guard let data = try? Data(contentsOf: historyURL),
+              let decoded = try? JSONDecoder().decode([DownloadRecord].self, from: data) else {
+            return
+        }
+        recentDownloads = decoded
+    }
+
+    private func saveHistory() {
+        let trimmed = Array(recentDownloads.prefix(50))
+        if let data = try? JSONEncoder().encode(trimmed) {
+            try? data.write(to: historyURL, options: .atomic)
+        }
+    }
+
+    func removeHistoryItem(id: UUID) {
+        recentDownloads.removeAll { $0.id == id }
+        saveHistory()
+    }
+
+    func clearHistory() {
+        recentDownloads.removeAll()
+        saveHistory()
+    }
+
+    // MARK: - Metadata Fetch
     func fetchVideoInfo(urlString: String) async {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -73,7 +115,9 @@ final class DownloadManager: ObservableObject {
             return
         }
 
-        cancelCurrentTask()
+        if state == .fetchingInfo {
+            cancelCurrentTask()
+        }
         isCancelling = false
         state = .fetchingInfo
         videoInfo = nil
@@ -159,32 +203,93 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    func startDownload(
+    // MARK: - Queue & Downloads
+    func enqueueDownload(
         urlString: String,
         format: DownloadFormat,
         quality: VideoQuality,
         outputDirectory: URL,
         embedSubtitles: Bool,
-        allowPlaylist: Bool
+        allowPlaylist: Bool,
+        embedMetadata: Bool,
+        skipSponsors: Bool
     ) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let urls = urlString
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !urls.isEmpty else {
             state = .failed("Please enter a YouTube URL")
             return
         }
+        guard ytDlpPath != nil else {
+            state = .failed("yt-dlp not found. Install via Homebrew: brew install yt-dlp")
+            return
+        }
+
+        for (index, url) in urls.enumerated() {
+            let fallbackTitle = (index == 0 ? videoInfo?.title : nil) ?? url
+            let item = QueueItem(
+                urlString: url,
+                title: fallbackTitle,
+                format: format,
+                quality: quality,
+                outputDirectory: outputDirectory,
+                embedSubtitles: embedSubtitles,
+                allowPlaylist: allowPlaylist,
+                embedMetadata: embedMetadata,
+                skipSponsors: skipSponsors
+            )
+            queue.append(item)
+            appendLog("Queued: \(url)")
+        }
+
+        if !isQueueActive {
+            processNextInQueue()
+        }
+    }
+
+    func removeQueueItem(id: UUID) {
+        if activeQueueItemID == id {
+            cancelCurrentTask()
+        } else {
+            queue.removeAll { $0.id == id }
+        }
+    }
+
+    func clearFinishedQueue() {
+        queue.removeAll { !$0.status.isActive && $0.status != .queued }
+    }
+
+    private func processNextInQueue() {
+        guard !isQueueActive else { return }
+        guard let nextIndex = queue.firstIndex(where: { $0.status == .queued }) else {
+            return
+        }
+
+        let item = queue[nextIndex]
+        runQueueItem(item)
+    }
+
+    private func runQueueItem(_ item: QueueItem) {
         guard let ytDlp = ytDlpPath else {
             state = .failed("yt-dlp not found. Install via Homebrew: brew install yt-dlp")
             return
         }
 
-        cancelCurrentTask()
         isCancelling = false
+        activeQueueItemID = item.id
         progress = 0.0
         speedText = ""
         etaText = ""
         lastCapturedFilePath = nil
         state = .downloading
-        appendLog("Starting download: \(trimmed)")
+        updateQueueItem(id: item.id) {
+            $0.status = .downloading
+            $0.progress = 0.0
+        }
+        appendLog("Starting download: \(item.urlString)")
 
         var args: [String] = [
             "--newline",
@@ -193,7 +298,7 @@ final class DownloadManager: ObservableObject {
             "--print", "after_move:filepath"
         ]
 
-        if !allowPlaylist {
+        if !item.allowPlaylist {
             args.append("--no-playlist")
         }
 
@@ -201,9 +306,9 @@ final class DownloadManager: ObservableObject {
             args.append(contentsOf: ["--ffmpeg-location", ffmpeg])
         }
 
-        switch format {
+        switch item.format {
         case .mp4:
-            if let maxH = quality.maxHeight {
+            if let maxH = item.quality.maxHeight {
                 args.append(contentsOf: [
                     "-f", "bestvideo[height<=\(maxH)][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=\(maxH)]+bestaudio/best[height<=\(maxH)]/best"
                 ])
@@ -215,7 +320,7 @@ final class DownloadManager: ObservableObject {
             args.append(contentsOf: ["--merge-output-format", "mp4"])
 
         case .bestVideo:
-            if let maxH = quality.maxHeight {
+            if let maxH = item.quality.maxHeight {
                 args.append(contentsOf: [
                     "-f", "bestvideo[height<=\(maxH)]+bestaudio/best[height<=\(maxH)]/best"
                 ])
@@ -230,16 +335,25 @@ final class DownloadManager: ObservableObject {
             args.append(contentsOf: ["-x", "--audio-format", "m4a", "--audio-quality", "0"])
         }
 
-        if embedSubtitles && !format.isAudioOnly {
+        if item.embedSubtitles && !item.format.isAudioOnly {
             args.append(contentsOf: ["--write-auto-subs", "--sub-langs", "en.*", "--embed-subs"])
         }
 
-        let outputTemplate = outputDirectory.appendingPathComponent("%(title)s.%(ext)s").path
-        args.append(contentsOf: ["-o", outputTemplate, trimmed])
+        if item.embedMetadata {
+            args.append(contentsOf: ["--add-metadata", "--embed-thumbnail"])
+        }
+
+        if item.skipSponsors {
+            args.append(contentsOf: ["--sponsorblock-remove", "sponsor,selfpromo"])
+        }
+
+        let outputTemplate = item.outputDirectory.appendingPathComponent("%(title)s.%(ext)s").path
+        args.append(contentsOf: ["-o", outputTemplate, item.urlString])
 
         let env = buildEnvironment()
-        let capturedTitle = videoInfo?.title
-        let formatLabel = format.rawValue
+        let itemID = item.id
+        let itemTitle = item.title
+        let formatLabel = item.format.rawValue
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let process = Process()
@@ -266,7 +380,7 @@ final class DownloadManager: ObservableObject {
                 if !lines.isEmpty {
                     Task { @MainActor [weak self] in
                         for line in lines {
-                            self?.processOutputLine(line)
+                            self?.processOutputLine(line, for: itemID)
                         }
                     }
                 }
@@ -298,17 +412,20 @@ final class DownloadManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     for line in remainingOut {
-                        self.processOutputLine(line)
+                        self.processOutputLine(line, for: itemID)
                     }
                     for line in remainingErr {
                         self.appendLog(line)
                     }
 
                     self.activeProcess = nil
+                    self.activeQueueItemID = nil
 
                     if self.isCancelling {
                         self.state = .cancelled
+                        self.updateQueueItem(id: itemID) { $0.status = .cancelled }
                         self.appendLog("Download cancelled.")
+                        self.processNextInQueue()
                         return
                     }
 
@@ -319,26 +436,51 @@ final class DownloadManager: ObservableObject {
                         self.state = .completed
                         self.appendLog("Download completed successfully.")
 
-                        if let path = self.lastCapturedFilePath {
-                            let fileTitle = capturedTitle ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                        let capturedPath = self.lastCapturedFilePath
+                        let resolvedTitle: String
+                        if let path = capturedPath {
+                            resolvedTitle = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                        } else {
+                            resolvedTitle = itemTitle
+                        }
+
+                        self.updateQueueItem(id: itemID) {
+                            $0.status = .completed
+                            $0.progress = 1.0
+                            $0.speedText = ""
+                            $0.etaText = ""
+                            $0.title = resolvedTitle
+                            $0.filePath = capturedPath
+                        }
+
+                        if let path = capturedPath {
                             let record = DownloadRecord(
-                                title: fileTitle,
+                                title: resolvedTitle,
                                 format: formatLabel,
                                 filePath: path,
                                 date: Date()
                             )
                             self.recentDownloads.insert(record, at: 0)
+                            self.saveHistory()
                         }
                     } else {
+                        let msg = "Exit code \(process.terminationStatus)"
                         self.state = .failed("yt-dlp exited with code \(process.terminationStatus)")
+                        self.updateQueueItem(id: itemID) { $0.status = .failed(msg) }
                         self.appendLog("Download failed with exit code \(process.terminationStatus).")
                     }
+
+                    self.processNextInQueue()
                 }
             } catch {
                 Task { @MainActor [weak self] in
-                    self?.activeProcess = nil
-                    self?.state = .failed(error.localizedDescription)
-                    self?.appendLog("Failed to launch yt-dlp: \(error.localizedDescription)")
+                    guard let self else { return }
+                    self.activeProcess = nil
+                    self.activeQueueItemID = nil
+                    self.state = .failed(error.localizedDescription)
+                    self.updateQueueItem(id: itemID) { $0.status = .failed(error.localizedDescription) }
+                    self.appendLog("Failed to launch yt-dlp: \(error.localizedDescription)")
+                    self.processNextInQueue()
                 }
             }
         }
@@ -350,7 +492,12 @@ final class DownloadManager: ObservableObject {
         process.terminate()
     }
 
-    private func processOutputLine(_ line: String) {
+    private func updateQueueItem(id: UUID, mutate: (inout QueueItem) -> Void) {
+        guard let idx = queue.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&queue[idx])
+    }
+
+    private func processOutputLine(_ line: String, for itemID: UUID) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -360,8 +507,9 @@ final class DownloadManager: ObservableObject {
             return
         }
 
-        if trimmed.contains("[Merger]") || trimmed.contains("[ExtractAudio]") || trimmed.contains("[EmbedSubtitle]") {
+        if trimmed.contains("[Merger]") || trimmed.contains("[ExtractAudio]") || trimmed.contains("[EmbedSubtitle]") || trimmed.contains("[Metadata]") || trimmed.contains("[SponsorBlock]") {
             state = .processing
+            updateQueueItem(id: itemID) { $0.status = .processing }
         }
 
         if trimmed.contains("[download]"), let parsed = Self.parseProgress(from: trimmed) {
@@ -369,6 +517,13 @@ final class DownloadManager: ObservableObject {
             progress = parsed.fraction
             if let spd = parsed.speed { speedText = spd }
             if let eta = parsed.eta { etaText = eta }
+
+            updateQueueItem(id: itemID) {
+                $0.status = .downloading
+                $0.progress = parsed.fraction
+                if let spd = parsed.speed { $0.speedText = spd }
+                if let eta = parsed.eta { $0.etaText = eta }
+            }
             return
         }
 
